@@ -10,6 +10,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <algorithm>
+#include <fcntl.h>
 #include <limits.h>
 #include <unistd.h>
 
@@ -17,18 +18,33 @@ namespace Spool {
 
 namespace {
 
-QString readTrimmed(const QString &path) {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
+// Linux /proc pseudo-files report st_size == 0, so read directly with POSIX
+// open/read rather than relying on QFile::size().
+QByteArray readProcBytes(const QString &path) {
+    const QByteArray encoded = QFile::encodeName(path);
+    const int fd = ::open(encoded.constData(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
         return {};
-    return QString::fromUtf8(f.readAll()).trimmed();
+    QByteArray out;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n <= 0)
+            break;
+        out.append(buf, static_cast<int>(n));
+        if (out.size() >= 65536)
+            break;
+    }
+    ::close(fd);
+    return out;
+}
+
+QString readTrimmed(const QString &path) {
+    return QString::fromUtf8(readProcBytes(path)).trimmed();
 }
 
 QString readCmdline(const QString &path) {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return {};
-    QByteArray raw = f.readAll();
+    QByteArray raw = readProcBytes(path);
     raw.replace('\0', ' ');
     return QString::fromUtf8(raw).trimmed();
 }
@@ -281,11 +297,14 @@ QVector<DiscoveredWorkspace> HyprWatcher::parseClientsJson(const QByteArray &jso
                     bestDepth = idx;
                 }
             } else {
+                const bool usefulCwd = !cwd.isEmpty() && cwd != "/" && cwd != QDir::homePath();
                 if (actor.priority > bestActor.priority) {
                     bestActor = actor;
-                    if (!cwd.isEmpty())
+                    if (usefulCwd)
                         bestWorkspaceDir = cwd;
-                } else if (bestWorkspaceDir.isEmpty() && !cwd.isEmpty() && cwd != "/") {
+                } else if (actor.priority == bestActor.priority && usefulCwd) {
+                    bestWorkspaceDir = cwd;
+                } else if (bestWorkspaceDir.isEmpty() && usefulCwd) {
                     bestWorkspaceDir = cwd;
                 }
             }

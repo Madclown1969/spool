@@ -328,9 +328,11 @@ private slots:
         QVERIFY(initSampleGitRepo(repoDir.path()));
 
         // Build a synthetic Linux /proc tree:
-        // PID 100 (foot) -> child PID 101 (claude running inside repoDir)
+        // PID 100 (foot launching claude from cwd="/") -> child PID 101 (claude running inside repoDir)
         QVERIFY(write(procDir.filePath("100/comm"), "foot\n"));
-        QVERIFY(write(procDir.filePath("100/cmdline"), "foot"));
+        QVERIFY(write(procDir.filePath("100/cmdline"),
+                      QByteArrayLiteral("foot\0--app-id=org.omarchy.agent\0claude")));
+        QVERIFY(::symlink("/", QFile::encodeName(procDir.filePath("100/cwd")).constData()) == 0);
         QVERIFY(write(procDir.filePath("100/task/100/children"), "101\n"));
         QVERIFY(write(procDir.filePath("101/comm"), "node\n"));
         QVERIFY(write(procDir.filePath("101/cmdline"),
