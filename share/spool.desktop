@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Spool
+Name[da]=Spool
+Name[ar]=Spool
+Comment=Live edit & coding-agent time-machine for Hyprland workspaces
+Comment[da]=Direkte redigerings- og kodeagent-tidsmaskine til Hyprland
+Comment[ar]=آلة زمن مباشرة لتعديلات الملفات ووكلاء البرمجة في Hyprland
+Exec=spool %F
+Icon=spool
+Categories=Development;Utility;
+Keywords=git;diff;history;rewind;agent;inotify;hyprland;tape;
+StartupNotify=false
+Terminal=false
