@@ -77,6 +77,46 @@ QList<int> walkProcessSubtree(const QString &procRoot, int rootPid) {
     return visited;
 }
 
+QStringList findChildGitRepos(const QString &dirPath, int maxRepos = 3) {
+    if (dirPath.isEmpty())
+        return {};
+    const QString clean = QDir::cleanPath(dirPath);
+    const QString home = QDir::cleanPath(QDir::homePath());
+    if (clean == "/" || clean == home || clean.startsWith("/proc") || clean.startsWith("/tmp"))
+        return {};
+
+    QDir dir(clean);
+    if (!dir.exists())
+        return {};
+
+    struct Candidate {
+        QString path;
+        qint64 mtime;
+    };
+    QVector<Candidate> found;
+    const QFileInfoList entries = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo &entry : entries) {
+        if (entry.isSymLink())
+            continue;
+        const QString gitPath = entry.absoluteFilePath() + "/.git";
+        if (!QFileInfo::exists(gitPath))
+            continue;
+        // Prefer repos with the most recent git index/HEAD or directory activity.
+        qint64 mtime = entry.lastModified().toMSecsSinceEpoch();
+        const QFileInfo idxInfo(gitPath + "/index");
+        if (idxInfo.exists())
+            mtime = std::max(mtime, idxInfo.lastModified().toMSecsSinceEpoch());
+        const QString canon = entry.canonicalFilePath();
+        found.append({canon.isEmpty() ? entry.absoluteFilePath() : canon, mtime});
+    }
+
+    std::sort(found.begin(), found.end(), [](const Candidate &a, const Candidate &b) { return a.mtime > b.mtime; });
+    QStringList out;
+    for (int i = 0; i < std::min<int>(found.size(), maxRepos); ++i)
+        out.append(found[i].path);
+    return out;
+}
+
 bool isRelevantHyprEvent(const QByteArray &line) {
     return line.startsWith("openwindow>>") || line.startsWith("closewindow>>") || line.startsWith("movewindow>>")
            || line.startsWith("activewindow>>") || line.startsWith("workspace>>")
@@ -218,6 +258,7 @@ QVector<DiscoveredWorkspace> HyprWatcher::parseClientsJson(const QByteArray &jso
 
         const QList<int> subtree = walkProcessSubtree(procRoot, pid);
         QString bestRepo;
+        QString bestWorkspaceDir;
         ActorInfo bestActor{"shell", "shell", 0};
         int bestDepth = -1;
 
@@ -239,34 +280,48 @@ QVector<DiscoveredWorkspace> HyprWatcher::parseClientsJson(const QByteArray &jso
                     bestActor = actor;
                     bestDepth = idx;
                 }
-            } else if (actor.priority > bestActor.priority) {
-                bestActor = actor;
+            } else {
+                if (actor.priority > bestActor.priority) {
+                    bestActor = actor;
+                    if (!cwd.isEmpty())
+                        bestWorkspaceDir = cwd;
+                } else if (bestWorkspaceDir.isEmpty() && !cwd.isEmpty() && cwd != "/") {
+                    bestWorkspaceDir = cwd;
+                }
             }
         }
 
-        if (bestRepo.isEmpty())
-            continue;
+        QStringList reposToAdd;
+        if (!bestRepo.isEmpty()) {
+            reposToAdd.append(bestRepo);
+        } else if ((bestActor.kind == "agent" || winClass == "org.omarchy.agent") && !bestWorkspaceDir.isEmpty()) {
+            // Coding agents are frequently launched in a multi-repo parent
+            // directory (such as ~/Work); surface its most active child repos.
+            reposToAdd = findChildGitRepos(bestWorkspaceDir, 3);
+        }
 
-        DiscoveredWorkspace ws;
-        ws.repoPath = bestRepo;
-        ws.repoName = QFileInfo(bestRepo).fileName();
-        ws.workspaceId = wsId;
-        ws.workspaceName = wsName.isEmpty() ? QString::number(wsId) : wsName;
-        ws.windowAddress = address;
-        ws.windowClass = winClass;
-        ws.windowTitle = winTitle;
-        ws.actorName = bestActor.name;
-        ws.actorKind = bestActor.kind;
-        ws.pid = pid;
-        ws.focused = (focusHist == 0);
+        for (const QString &repoPath : reposToAdd) {
+            DiscoveredWorkspace ws;
+            ws.repoPath = repoPath;
+            ws.repoName = QFileInfo(repoPath).fileName();
+            ws.workspaceId = wsId;
+            ws.workspaceName = wsName.isEmpty() ? QString::number(wsId) : wsName;
+            ws.windowAddress = address;
+            ws.windowClass = winClass;
+            ws.windowTitle = winTitle;
+            ws.actorName = bestActor.name;
+            ws.actorKind = bestActor.kind;
+            ws.pid = pid;
+            ws.focused = (focusHist == 0);
 
-        const bool replace = !byRepo.contains(bestRepo) || bestActor.priority > priorityByRepo.value(bestRepo)
-                             || (bestActor.priority == priorityByRepo.value(bestRepo)
-                                 && focusHist < focusOrderByRepo.value(bestRepo, 999));
-        if (replace) {
-            byRepo.insert(bestRepo, ws);
-            priorityByRepo.insert(bestRepo, bestActor.priority);
-            focusOrderByRepo.insert(bestRepo, focusHist);
+            const bool replace = !byRepo.contains(repoPath) || bestActor.priority > priorityByRepo.value(repoPath)
+                                 || (bestActor.priority == priorityByRepo.value(repoPath)
+                                     && focusHist < focusOrderByRepo.value(repoPath, 999));
+            if (replace) {
+                byRepo.insert(repoPath, ws);
+                priorityByRepo.insert(repoPath, bestActor.priority);
+                focusOrderByRepo.insert(repoPath, focusHist);
+            }
         }
     }
 
